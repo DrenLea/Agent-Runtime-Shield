@@ -32,3 +32,5 @@ build/
 coverage/
 .cache/
 *.log
+__pycache__/
+*.py[cod]

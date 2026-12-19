@@ -21,6 +21,22 @@ python -m http.server 4173
 
 Then visit `http://localhost:4173`.
 
+### Start the real API
+
+The repository includes a dependency free Python API service. Start it from the project root:
+
+```powershell
+python backend/server.py --port 8080
+```
+
+Then open the console with the API adapter enabled:
+
+```text
+http://localhost:4173/?apiBase=http%3A%2F%2Flocalhost%3A8080
+```
+
+The service exposes `/healthz` and the documented `/api/v1` routes, including a live `/api/v1/decisions` endpoint that returns allow, redact, approval, or blocked results from the request context. Its state is in memory and resets when the process restarts; authentication, durable storage, and production policy isolation still belong to the next backend layer.
+
 To point the action adapter at a backend that implements the documented `/api/v1` routes, add its origin as `apiBase`, for example `http://localhost:8080/?apiBase=http%3A%2F%2Flocalhost%3A8080`. The API must allow the page origin through CORS. Without `apiBase`, the app stays in offline mock mode. Policy simulation and report downloads remain local; remote requests that fail are shown as errors and do not fall back to simulated success.
 
 ## Notes
