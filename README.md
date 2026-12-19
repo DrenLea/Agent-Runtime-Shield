@@ -21,6 +21,8 @@ python -m http.server 4173
 
 Then visit `http://localhost:4173`.
 
+To point the action adapter at a backend that implements the documented `/api/v1` routes, add its origin as `apiBase`, for example `http://localhost:8080/?apiBase=http%3A%2F%2Flocalhost%3A8080`. The API must allow the page origin through CORS. Without `apiBase`, the app stays in offline mock mode. Policy simulation and report downloads remain local; remote requests that fail are shown as errors and do not fall back to simulated success.
+
 ## Notes
 
-This version does not connect to a backend or enforce real runtime policy decisions. All data, scans, policy checks, and reports are local simulations.
+This version does not enforce real runtime policy decisions. Inventory and dashboard data remain mock data; configured API requests currently cover reading the overview for the scan action, policy validation and publishing, and event replay.

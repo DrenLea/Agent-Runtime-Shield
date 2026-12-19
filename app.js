@@ -121,18 +121,82 @@ const events = [
   ] }
 ];
 
+const apiConfig = (() => {
+  const configuredBase = new URLSearchParams(window.location.search).get("apiBase");
+  return {
+    baseUrl: configuredBase ? configuredBase.replace(/\/$/, "") : "",
+    get mode() { return this.baseUrl ? "remote API" : "offline mock"; },
+    status: configuredBase ? "not checked" : "local only"
+  };
+})();
+
+function setApiStatus(status) {
+  apiConfig.status = status;
+  document.querySelectorAll("[data-api-status]").forEach(element => {
+    element.textContent = status;
+    element.dataset.state = status === "API error" ? "error" : status === "API ready" ? "ready" : "idle";
+  });
+}
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`${apiConfig.baseUrl}/api/v1${path}`, {
+    ...options,
+    headers: { Accept: "application/json", ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers }
+  }).catch(error => {
+    setApiStatus("API error");
+    throw new Error(`API connection failed: ${error.message}`);
+  });
+  if (!response.ok) {
+    setApiStatus("API error");
+    const detail = await response.text().catch(() => "");
+    throw new Error(`API returned ${response.status}${detail ? `: ${detail.slice(0, 180)}` : ""}`);
+  }
+  setApiStatus("API ready");
+  if (response.status === 204) return null;
+  try {
+    return await response.json();
+  } catch {
+    setApiStatus("API error");
+    throw new Error("API returned an invalid JSON response");
+  }
+}
+
 const apiClient = {
-  mode: "offline mock",
+  get mode() { return apiConfig.mode; },
+  get status() { return apiConfig.status; },
   async scan() {
+    if (apiConfig.baseUrl) {
+      const result = await apiRequest(`/overview?environment=${encodeURIComponent(state.environment)}`);
+      return { discoveredAgents: result.agentCount, openPaths: result.openRisks?.length ?? 0, mcpServers: result.mcpServerCount };
+    }
     return { discoveredAgents: 24, openPaths: risks.length, mcpServers: 61 };
   },
   async validatePolicy(policy, draft) {
+    if (apiConfig.baseUrl) {
+      return apiRequest(`/policies/${encodeURIComponent(policy.id)}/validate`, {
+        method: "POST",
+        body: JSON.stringify({ content: draft, mode: policy.mode })
+      });
+    }
     return validatePolicyDraft(policy, draft);
   },
   async simulatePolicy(policy, draft) {
     return simulatePolicyDraft(policy, draft);
   },
   async publishPolicy(policy, draft) {
+    if (apiConfig.baseUrl) {
+      const result = await apiRequest(`/policies/${encodeURIComponent(policy.id)}/publish`, {
+        method: "POST",
+        body: JSON.stringify({ content: draft, mode: policy.mode, changeReason: "Updated in Agent Runtime Shield" })
+      });
+      const wasDraft = policy.status === "draft";
+      Object.assign(policy, result?.policy || result || {});
+      policy.yaml = draft;
+      policy.status = "published";
+      policy.mode = result?.policy?.mode || result?.mode || policy.mode;
+      policy.version = result?.policy?.version || result?.version || policy.version + (wasDraft ? 1 : 0);
+      return policy;
+    }
     const wasDraft = policy.status === "draft";
     policy.status = "published";
     policy.mode = "enforce";
@@ -144,6 +208,9 @@ const apiClient = {
     return downloadReport(kind);
   },
   async replayEvent(event) {
+    if (apiConfig.baseUrl) {
+      return apiRequest(`/events/${encodeURIComponent(event.id)}/replay`, { method: "POST", body: JSON.stringify({}) });
+    }
     return { evidenceId: `${event.id}-replay`, steps: event.steps.length };
   }
 };
@@ -160,6 +227,7 @@ const content = document.getElementById("app-content");
 const viewLabel = document.getElementById("view-label");
 const toast = document.getElementById("toast");
 const searchResults = document.getElementById("search-results");
+setApiStatus(apiConfig.status);
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[char]));
@@ -369,7 +437,8 @@ function renderOverview() {
     </div>
     <div class="runtime-strip">
       <div><span class="runtime-label">Data source</span><strong>${apiClient.mode}</strong></div>
-      <div><span class="runtime-label">API contract</span><strong>/api/v1 ready</strong></div>
+      <div><span class="runtime-label">API status</span><strong data-api-status>${apiClient.status}</strong></div>
+      <div><span class="runtime-label">API base</span><strong>${escapeHtml(apiConfig.baseUrl || "not configured")}</strong></div>
       <div><span class="runtime-label">Policy engine</span><strong>local validation</strong></div>
     </div>
     <div class="grid-2-1">
@@ -543,7 +612,9 @@ function bindInteractions() {
     item.onclick = () => setState({ activeView: "events", selectedEventId: item.dataset.eventId });
   });
   document.querySelectorAll("[data-action]").forEach(button => {
-    button.onclick = () => handleAction(button.dataset.action);
+    button.onclick = () => handleAction(button.dataset.action).catch(error => {
+      showToast(error.message || "Request failed");
+    });
   });
   const editor = document.getElementById("policy-editor");
   if (editor) editor.addEventListener("input", event => {

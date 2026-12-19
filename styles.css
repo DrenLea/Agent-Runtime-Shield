@@ -119,12 +119,14 @@ h1 { font-size: 30px; line-height: 1.05; letter-spacing: 0; margin: 0; font-weig
 .stat-foot .negative { color: var(--red); }
 .stat-accent { color: var(--acid); }
 .runtime-strip {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0 0 20px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 20px;
   border: 1px solid var(--line); background: #111a1c; padding: 11px 13px;
 }
 .runtime-strip div { display: grid; gap: 5px; min-width: 0; }
 .runtime-label { color: var(--faint); font: 9px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
 .runtime-strip strong { color: #c1d0cc; font: 10px var(--mono); font-weight: 500; overflow-wrap: anywhere; }
+.runtime-strip strong[data-state="error"], [data-api-status][data-state="error"] { color: var(--red); }
+.runtime-strip strong[data-state="ready"], [data-api-status][data-state="ready"] { color: var(--acid); }
 
 .grid-2-1 { display: grid; grid-template-columns: minmax(0, 1.72fr) minmax(290px, 1fr); gap: 20px; }
 .panel { background: var(--panel); border: 1px solid var(--line); min-width: 0; }
