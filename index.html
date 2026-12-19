@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10161a" />
+    <title>Agent Control Plane</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div>
+            <div class="brand-name">AGENT CONTROL</div>
+            <div class="brand-sub">security plane <span>v0.1</span></div>
+          </div>
+        </div>
+
+        <div class="workspace-picker">
+          <div class="workspace-icon">N</div>
+          <div class="workspace-copy">
+            <strong>Northstar Labs</strong>
+            <span>Production workspace</span>
+          </div>
+          <button class="icon-button" aria-label="切换工作区">⌄</button>
+        </div>
+
+        <nav class="main-nav" aria-label="主导航">
+          <div class="nav-label">Control room</div>
+          <button class="nav-item active" data-view="overview"><span class="nav-icon">◈</span>总览<span class="nav-count">03</span></button>
+          <button class="nav-item" data-view="agents"><span class="nav-icon">⌁</span>Agent 资产<span class="nav-count">24</span></button>
+          <button class="nav-item" data-view="threat-model"><span class="nav-icon">⌬</span>威胁路径<span class="nav-count danger">03</span></button>
+          <button class="nav-item" data-view="policies"><span class="nav-icon">⊙</span>DLP 策略<span class="nav-count">12</span></button>
+          <button class="nav-item" data-view="events"><span class="nav-icon">↯</span>事件重放<span class="nav-count">17</span></button>
+        </nav>
+
+        <div class="sidebar-foot">
+          <div class="nav-label">Workspace</div>
+          <button class="nav-item muted"><span class="nav-icon">◌</span>报告中心</button>
+          <button class="nav-item muted"><span class="nav-icon">⚙</span>设置</button>
+          <div class="agent-status">
+            <div class="status-dot"></div>
+            <div><strong>Runtime connected</strong><span>3 adapters online</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <div class="breadcrumb"><span>Northstar Labs</span><b>/</b><strong id="view-label">总览</strong></div>
+          <div class="topbar-actions">
+            <div class="search-wrap">
+              <label class="search-box">
+                <span>⌕</span>
+                <input id="global-search" type="search" placeholder="搜索 Agent、风险或事件" aria-controls="search-results" aria-expanded="false" />
+                <kbd>⌘ K</kbd>
+              </label>
+              <div class="search-results" id="search-results" role="region" aria-label="搜索结果"></div>
+            </div>
+            <button class="env-switch"><span class="pulse"></span>production <span>⌄</span></button>
+            <button class="notification-button" aria-label="通知"><span>♢</span><i></i></button>
+            <div class="avatar">L</div>
+          </div>
+        </header>
+
+        <div class="content" id="app-content"></div>
+      </main>
+    </div>
+    <div class="toast" id="toast" role="status"></div>
+    <script src="./app.js"></script>
+  </body>
+</html>

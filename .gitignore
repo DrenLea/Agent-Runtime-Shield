@@ -1,0 +1,34 @@
+# Local AI/development handoff notes
+COORDINATION.md
+DEVELOPMENT.md
+REVIEW.md
+
+# Local agent and assistant workspaces
+.codex/
+.agents/
+.claude/
+.cursor/
+.codegraph/
+outputs/
+work/
+
+# Secrets and local runtime configuration
+.env
+.env.*
+*.local
+*.secret
+*.key
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Dependencies, build output, and caches
+node_modules/
+dist/
+build/
+coverage/
+.cache/
+*.log
