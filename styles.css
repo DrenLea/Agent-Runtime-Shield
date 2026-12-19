@@ -102,7 +102,10 @@ button { cursor: pointer; }
 .eyebrow { font: 10px var(--mono); color: var(--acid); text-transform: uppercase; letter-spacing: .12em; margin-bottom: 11px; }
 h1 { font-size: 30px; line-height: 1.05; letter-spacing: 0; margin: 0; font-weight: 600; }
 .page-head p { color: var(--muted); margin: 9px 0 0; font-size: 12px; }
-.head-actions { display: flex; gap: 8px; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.report-actions { display: flex; align-items: center; gap: 4px; }
+.report-actions > span { color: var(--muted); font: 9px var(--mono); margin-right: 2px; }
+.report-actions .btn.small { padding: 7px 8px; }
 .btn { border: 1px solid var(--line-bright); background: #192324; color: var(--ink); padding: 9px 13px; font-size: 11px; }
 .btn:hover { border-color: var(--acid); color: var(--acid); }
 .btn.primary { background: var(--acid); color: #102016; border-color: var(--acid); font-weight: 600; }
@@ -259,6 +262,13 @@ td strong { font-weight: 500; color: var(--ink); }
 .validation-note.error { border-color: rgba(255,120,111,.35); background: rgba(255,120,111,.06); }
 .validation-note.error strong { color: var(--red); }
 .validation-note span { text-align: right; }
+.diagnostic-list { margin: 0 17px 10px; border: 1px solid var(--line); background: #11191c; }
+.diagnostic-item { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 8px 11px; border-bottom: 1px solid #202b2c; color: var(--muted); font: 9px/1.4 var(--mono); }
+.diagnostic-item:last-child { border-bottom: 0; }
+.diagnostic-item.error { color: #ffc3be; }
+.diagnostic-item.warning { color: #ffd0a9; }
+.diagnostic-line { color: var(--faint); }
+.diagnostic-item code { color: var(--blue); overflow-wrap: anywhere; }
 .decision-preview { margin: 0 17px 17px; border: 1px solid var(--line); background: #11191c; padding: 0 13px 13px; }
 .decision-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 11px; }
 .decision-grid div { border: 1px solid #2a3836; padding: 10px; min-width: 0; }
@@ -317,6 +327,7 @@ td strong { font-weight: 500; color: var(--ink); }
   .content { padding: 24px 17px 40px; }
   h1 { font-size: 25px; }
   .page-head { align-items: flex-start; flex-direction: column; }
+  .head-actions { width: 100%; }
   .split-layout, .policy-layout, .events-layout { grid-template-columns: 1fr; }
   .info-grid { grid-template-columns: 1fr 1fr; }
   .runtime-strip, .decision-grid { grid-template-columns: 1fr; }

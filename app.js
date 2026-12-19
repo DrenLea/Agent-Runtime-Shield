@@ -204,8 +204,8 @@ const apiClient = {
     policy.yaml = draft;
     return policy;
   },
-  async exportReport(kind) {
-    return downloadReport(kind);
+  async exportReport(kind, format = "markdown") {
+    return downloadReport(kind, format);
   },
   async replayEvent(event) {
     if (apiConfig.baseUrl) {
@@ -261,22 +261,91 @@ function pageHead(eyebrow, title, description, actions = "") {
   return `<div class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${description}</p></div><div class="head-actions">${actions}</div></div>`;
 }
 
+function reportActions(label) {
+  return `<div class="report-actions"><span>${label}</span><button class="btn small" data-action="export-report" data-report-format="markdown">MD</button><button class="btn small" data-action="export-report" data-report-format="json">JSON</button><button class="btn small" data-action="export-report" data-report-format="sarif">SARIF</button></div>`;
+}
+
 function validatePolicyDraft(policy, draft) {
-  const missing = ["apiVersion:", "kind: Policy", "metadata:", "spec:"].filter(token => !draft.includes(token));
-  const controls = [
-    draft.includes("deny:") ? "阻断规则" : "",
-    draft.includes("transform:") ? "脱敏规则" : "",
-    draft.includes("approval:") || draft.includes("require_review:") ? "审批规则" : ""
-  ].filter(Boolean);
-  const warnings = [];
-  if (!draft.includes("destination:")) warnings.push("未声明数据接收方");
-  if (!draft.includes("agent:") && !draft.includes("source_path:")) warnings.push("未绑定 Agent 或风险路径");
-  return {
-    ok: missing.length === 0,
-    policyId: policy.id,
-    summary: missing.length ? `缺少 ${missing.join("、")}` : `校验通过，识别 ${controls.length || 1} 类控制`,
-    details: missing.length ? missing : controls.concat(warnings)
+  const lines = String(draft).split(/\r?\n/);
+  const diagnostics = [];
+  const sections = new Set(["allow", "deny", "transform", "approval", "require_review"]);
+  const ruleKeys = new Set(["tool", "data", "destination", "action", "source", "resource", "environment", "risk", "classification"]);
+  const knownTools = new Set(agents.flatMap(agent => agent.tools.map(([name]) => name)));
+  const knownData = new Set(["customer.phone", "customer.address", "customer_data", "credential", "source_code", "ci_logs", "prod_secrets", "public_web", "internal_docs", "order.status", "untrusted_web"]);
+  const knownDestinations = new Set(["public_model", "external_network", "production", "vector_store"]);
+  const seen = new Set();
+  let currentSection = "";
+  let ruleCount = 0;
+  let apiVersion = "";
+  let kind = "";
+  let name = "";
+  let boundAgent = "";
+  let sourcePath = "";
+  const add = (severity, line, message, asset = "") => {
+    const key = `${severity}:${line}:${message}:${asset}`;
+    if (!seen.has(key)) {
+      diagnostics.push({ severity, line, message, asset });
+      seen.add(key);
+    }
   };
+  const valueOf = value => value.trim().replace(/^['"]|['"]$/g, "");
+
+  lines.forEach((raw, index) => {
+    const lineNumber = index + 1;
+    const line = raw.replace(/\s+#.*$/, "");
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const indent = line.length - line.trimStart().length;
+    let match;
+    if ((match = trimmed.match(/^apiVersion\s*:\s*(.+)$/))) apiVersion = valueOf(match[1]);
+    if ((match = trimmed.match(/^kind\s*:\s*(.+)$/))) kind = valueOf(match[1]);
+    if (indent === 2 && (match = trimmed.match(/^name\s*:\s*(.+)$/))) name = valueOf(match[1]);
+    if (indent === 2 && /^spec\s*:\s*$/.test(trimmed)) currentSection = "";
+    if (indent === 2 && (match = trimmed.match(/^([a-z_]+)\s*:\s*(.*)$/))) {
+      const key = match[1];
+      if (key === "agent") boundAgent = valueOf(match[2]);
+      if (key === "source_path") sourcePath = valueOf(match[2]);
+      if (sections.has(key)) currentSection = key;
+      else if (!["agent", "task", "environment", "mode", "source_path"].includes(key)) currentSection = "";
+    }
+    if (indent >= 4 && currentSection && /^-\s+/.test(trimmed)) ruleCount += 1;
+    if (indent >= 4 && currentSection) {
+      const field = trimmed.replace(/^-\s+/, "").match(/^([a-z_]+)\s*:\s*(.*)$/);
+      if (!field || !ruleKeys.has(field[1])) return;
+      const key = field[1];
+      const value = valueOf(field[2]);
+      if (!value) add("error", lineNumber, `字段 ${key} 缺少值`);
+      else if (key === "tool" && !knownTools.has(value)) add("warning", lineNumber, "工具未出现在资产清单中", value);
+      else if (key === "data" && !knownData.has(value)) add("warning", lineNumber, "数据标签未出现在资产清单中", value);
+      else if (key === "destination" && !knownDestinations.has(value)) add("warning", lineNumber, "接收目标未出现在已知目标中", value);
+    }
+  });
+
+  if (!apiVersion) add("error", 1, "缺少 apiVersion");
+  else if (apiVersion !== "agent.security/v1") add("error", 1, `不支持的 apiVersion: ${apiVersion}`);
+  if (kind !== "Policy") add("error", 1, "kind 必须为 Policy");
+  if (!name) add("error", 1, "metadata.name 为必填项");
+  if (!lines.some(line => /^spec\s*:\s*(?:#.*)?$/.test(line))) add("error", 1, "缺少 spec 区块");
+  if (!boundAgent && !sourcePath) add("error", 1, "spec 必须绑定 agent 或 source_path");
+  if (boundAgent && !agents.some(agent => agent.id === boundAgent)) add("warning", 1, "Agent 未出现在资产清单中", boundAgent);
+  if (sourcePath && !paths.some(path => path.id === sourcePath)) add("warning", 1, "风险路径未出现在资产清单中", sourcePath);
+  if (!ruleCount) add("warning", 1, "没有定义任何策略规则");
+
+  const errors = diagnostics.filter(item => item.severity === "error").length;
+  const warnings = diagnostics.filter(item => item.severity === "warning").length;
+  return {
+    ok: errors === 0,
+    policyId: policy.id,
+    summary: `${ruleCount} 条规则 · ${errors} 个错误 · ${warnings} 个警告`,
+    diagnostics,
+    ruleCount,
+    affectedAssets: [...new Set(diagnostics.map(item => item.asset).filter(Boolean))]
+  };
+}
+
+function renderValidationDiagnostics(validation) {
+  if (!validation?.diagnostics?.length) return "";
+  return `<div class="diagnostic-list">${validation.diagnostics.map(item => `<div class="diagnostic-item ${item.severity}"><span class="diagnostic-line">L${item.line}</span><span>${escapeHtml(item.message)}</span>${item.asset ? `<code>${escapeHtml(item.asset)}</code>` : ""}</div>`).join("")}</div>`;
 }
 
 function simulatePolicyDraft(policy, draft) {
@@ -312,45 +381,144 @@ function extractMatchedRules(draft) {
   return rules.length ? rules : ["policy.default.observe"];
 }
 
-function downloadReport(kind) {
+function buildReportSnapshot(kind) {
   const selectedRisk = risks.find(risk => risk.id === state.selectedRiskId) || risks[0];
   const selectedPolicy = policies.find(policy => policy.id === state.selectedPolicyId) || policies[0];
   const selectedEvent = events.find(event => event.id === state.selectedEventId) || events[0];
-  const markdown = `# Agent Runtime Shield ${kind}
+  const validation = state.validationPolicyId === selectedPolicy.id ? state.validationResult : null;
+  const decision = state.decisionPolicyId === selectedPolicy.id ? state.decisionPreview : null;
+  return {
+    product: "Agent Runtime Shield",
+    reportType: kind,
+    generatedAt: "2026-12-19",
+    environment: state.environment,
+    adapter: apiClient.mode,
+    riskSnapshot: {
+      openRiskCount: risks.length,
+      selected: selectedRisk
+    },
+    policy: {
+      id: selectedPolicy.id,
+      name: selectedPolicy.name,
+      version: selectedPolicy.version,
+      mode: selectedPolicy.mode,
+      status: selectedPolicy.status,
+      validation
+    },
+    decisionPreview: decision,
+    runtimeEvidence: {
+      id: selectedEvent.id,
+      title: selectedEvent.title,
+      agent: selectedEvent.agent,
+      tool: selectedEvent.tool,
+      decision: selectedEvent.decision,
+      labels: selectedEvent.labels,
+      steps: selectedEvent.steps
+    }
+  };
+}
 
-Generated: 2026-12-19
-Environment: ${state.environment}
-Adapter: ${apiClient.mode}
+function reportToMarkdown(snapshot) {
+  const validation = snapshot.policy.validation;
+  const decision = snapshot.decisionPreview;
+  const diagnostics = validation?.diagnostics?.length
+    ? validation.diagnostics.map(item => `- L${item.line} ${item.severity}: ${item.message}${item.asset ? ` (${item.asset})` : ""}`).join("\n")
+    : "- No validation diagnostics recorded";
+  return `# ${snapshot.product} ${snapshot.reportType}
+
+Generated: ${snapshot.generatedAt}
+Environment: ${snapshot.environment}
+Adapter: ${snapshot.adapter}
 
 ## Risk Snapshot
 
-- Open risks: ${risks.length}
-- Selected risk: ${selectedRisk.title}
-- Severity: ${selectedRisk.severity}
+- Open risks: ${snapshot.riskSnapshot.openRiskCount}
+- Selected risk: ${snapshot.riskSnapshot.selected.title}
+- Severity: ${snapshot.riskSnapshot.selected.severity}
 
 ## Policy
 
-- Policy: ${selectedPolicy.name}
-- Version: v${selectedPolicy.version}
-- Mode: ${selectedPolicy.mode}
-- Status: ${selectedPolicy.status}
+- Policy: ${snapshot.policy.name}
+- Version: v${snapshot.policy.version}
+- Mode: ${snapshot.policy.mode}
+- Status: ${snapshot.policy.status}
+
+## Validation
+
+${validation ? `- Result: ${validation.ok ? "passed" : "failed"}
+- Summary: ${validation.summary}
+- Rules: ${validation.ruleCount ?? "unknown"}
+${diagnostics}` : "- No validation has been run"}
+
+## Decision Preview
+
+${decision ? `- Agent: ${decision.request.agentId}
+- Tool: ${decision.request.tool}
+- Destination: ${decision.request.destination}
+- Decision: ${decision.response.decision}
+- Evidence: ${decision.response.evidenceId}
+- Matched rules: ${decision.response.matchedRules.join(", ")}` : "- No decision preview has been generated"}
 
 ## Runtime Evidence
 
-- Event: ${selectedEvent.title}
-- Agent: ${selectedEvent.agent}
-- Decision: ${selectedEvent.decision}
-- Labels: ${selectedEvent.labels}
+- Event: ${snapshot.runtimeEvidence.title}
+- Agent: ${snapshot.runtimeEvidence.agent}
+- Tool: ${snapshot.runtimeEvidence.tool}
+- Decision: ${snapshot.runtimeEvidence.decision}
+- Labels: ${snapshot.runtimeEvidence.labels}
 `;
-  const blob = new Blob([markdown], { type: "text/markdown" });
+}
+
+function reportToSarif(snapshot) {
+  const validation = snapshot.policy.validation;
+  const results = [];
+  if (snapshot.riskSnapshot.selected) {
+    results.push({
+      ruleId: snapshot.riskSnapshot.selected.id,
+      level: snapshot.riskSnapshot.selected.severity === "critical" ? "error" : "warning",
+      message: { text: snapshot.riskSnapshot.selected.title },
+      properties: { agent: snapshot.runtimeEvidence.agent, destination: snapshot.decisionPreview?.request?.destination || "unknown" }
+    });
+  }
+  for (const item of validation?.diagnostics || []) {
+    results.push({
+      ruleId: `policy-validation-${item.severity}`,
+      level: item.severity === "error" ? "error" : "warning",
+      message: { text: item.message },
+      locations: [{ physicalLocation: { artifactLocation: { uri: `policy://${snapshot.policy.id}` }, region: { startLine: item.line } } }],
+      properties: item.asset ? { asset: item.asset } : undefined
+    });
+  }
+  return {
+    $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+    version: "2.1.0",
+    runs: [{
+      tool: { driver: { name: "Agent Runtime Shield", informationUri: "https://github.com/DrenLea/Agent-Runtime-Shield" } },
+      invocations: [{ executionSuccessful: true, properties: { environment: snapshot.environment, adapter: snapshot.adapter } }],
+      results
+    }]
+  };
+}
+
+function downloadReport(kind, format = "markdown") {
+  const snapshot = buildReportSnapshot(kind);
+  const formats = {
+    markdown: { extension: "md", type: "text/markdown", body: reportToMarkdown(snapshot) },
+    json: { extension: "json", type: "application/json", body: JSON.stringify(snapshot, null, 2) },
+    sarif: { extension: "sarif", type: "application/sarif+json", body: JSON.stringify(reportToSarif(snapshot), null, 2) }
+  };
+  const selectedFormat = formats[format] || formats.markdown;
+  const filename = `agent-runtime-shield-${kind.toLowerCase().replace(/\s+/g, "-")}.${selectedFormat.extension}`;
+  const blob = new Blob([selectedFormat.body], { type: selectedFormat.type });
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `agent-runtime-shield-${kind.toLowerCase().replace(/\s+/g, "-")}.md`;
+  const objectUrl = URL.createObjectURL(blob);
+  link.href = objectUrl;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(link.href);
-  return { filename: link.download };
+  URL.revokeObjectURL(objectUrl);
+  return { filename, format };
 }
 
 function getSearchResults(query) {
@@ -428,7 +596,7 @@ function openSearchResult(type, id) {
 
 function renderOverview() {
   return `
-    ${pageHead("Control room / 19 Dec 2026", "保持 Agent 在边界内工作", "监控 24 个 Agent、61 个工具和每一条敏感数据路径。", `<button class="btn" data-action="export-report">导出报告</button><button class="btn primary" data-action="scan">开始扫描</button>`)}
+    ${pageHead("Control room / 19 Dec 2026", "保持 Agent 在边界内工作", "监控 24 个 Agent、61 个工具和每一条敏感数据路径。", `${reportActions("导出")}<button class="btn primary" data-action="scan">开始扫描</button>`)}
     <div class="stat-grid">
       <div class="stat-card"><div class="stat-top"><span>Agent assets</span><span class="stat-accent">↗ 12%</span></div><div class="stat-value">24</div><div class="stat-foot">3 个 Agent 需要处理</div></div>
       <div class="stat-card"><div class="stat-top"><span>High risk paths</span><span class="stat-accent">live</span></div><div class="stat-value">03</div><div class="stat-foot"><span class="negative">2 严重</span> · 1 中等</div></div>
@@ -497,7 +665,7 @@ function renderAgents() {
   const query = state.searchQuery.trim().toLowerCase();
   const visibleAgents = query ? agents.filter(agent => `${agent.name} ${agent.team}`.toLowerCase().includes(query)) : agents;
   return `
-    ${pageHead("Inventory / runtime assets", "Agent 资产", "了解每个 Agent 代表谁、可以调用什么，以及数据会流向哪里。", `<button class="btn" data-action="export-report">导出资产清单</button><button class="btn primary" data-action="scan">重新扫描</button>`)}
+    ${pageHead("Inventory / runtime assets", "Agent 资产", "了解每个 Agent 代表谁、可以调用什么，以及数据会流向哪里。", `${reportActions("资产清单")}<button class="btn primary" data-action="scan">重新扫描</button>`)}
     <div class="split-layout">
       <section class="list-panel">
         <div class="list-panel-header"><strong>24 个 Agent</strong><span class="filter-pill">风险：全部⌄</span></div>
@@ -520,7 +688,7 @@ function renderAgents() {
 function renderThreatModel() {
   const selected = paths.find(path => path.id === state.selectedPathId) || paths[0];
   return `
-    ${pageHead("Threat model / MAESTRO mapped", "威胁路径", "把数据、身份、工具和外部接收方放到同一张可操作的风险图中。", `<button class="btn" data-action="export-report">导出威胁模型</button><button class="btn primary" data-action="verify-path">验证修复</button>`)}
+    ${pageHead("Threat model / MAESTRO mapped", "威胁路径", "把数据、身份、工具和外部接收方放到同一张可操作的风险图中。", `${reportActions("威胁模型")}<button class="btn primary" data-action="verify-path">验证修复</button>`)}
     <div class="threat-grid">
       <section class="threat-canvas">
         <div class="panel-header"><div class="panel-title"><span class="mark">⌬</span>support-agent / order-support</div><span class="panel-meta">MAESTRO · 7 layers mapped</span></div>
@@ -546,7 +714,7 @@ function renderPolicies() {
   const decision = state.decisionPolicyId === selected.id ? state.decisionPreview : null;
   const simulationSummary = state.simulationPolicyId === selected.id ? state.simulationSummary : "";
   return `
-    ${pageHead("Guardrails / policy as code", "DLP 策略", "在发布前模拟策略，让每条阻断规则都能对应一个清晰的风险路径。", `<button class="btn" data-action="simulate">模拟执行</button><button class="btn primary" data-action="publish-policy">发布策略</button>`)}
+    ${pageHead("Guardrails / policy as code", "DLP 策略", "在发布前模拟策略，让每条阻断规则都能对应一个清晰的风险路径。", `${reportActions("策略报告")}<button class="btn" data-action="simulate">模拟执行</button><button class="btn primary" data-action="publish-policy">发布策略</button>`)}
     <div class="policy-layout">
       <section class="list-panel policy-list">
         <div class="list-panel-header"><strong>12 条策略</strong><span class="filter-pill">全部⌄</span></div>
@@ -557,7 +725,7 @@ function renderPolicies() {
         <div class="editor-head"><div><strong>${selected.name}</strong><div class="editor-status">${selected.mode} · v${selected.version}</div></div><div class="editor-actions"><button class="btn small" data-action="reset-policy">重置</button><button class="btn small" data-action="validate-policy">校验</button></div></div>
         <textarea class="code-editor" id="policy-editor" spellcheck="false" aria-label="策略编辑器">${escapeHtml(state.policyDraft)}</textarea>
         <div class="editor-footer"><span>YAML · agent.security/v1</span><span id="editor-state">${simulationSummary ? "最近一次模拟已完成" : "未修改"}</span></div>
-        ${validation ? `<div class="validation-note ${validation.ok ? "ok" : "error"}"><strong>${validation.ok ? "校验通过" : "校验失败"}</strong><span>${escapeHtml(validation.summary)}</span></div>` : ""}
+        ${validation ? `<div class="validation-note ${validation.ok ? "ok" : "error"}"><strong>${validation.ok ? "校验通过" : "校验失败"}</strong><span>${escapeHtml(validation.summary)}${validation.affectedAssets?.length ? ` · 影响 ${escapeHtml(validation.affectedAssets.join(", "))}` : ""}</span></div>${renderValidationDiagnostics(validation)}` : ""}
         ${simulationSummary ? `<div class="simulation-note"><strong>模拟结果</strong><span>${escapeHtml(simulationSummary)}</span></div>` : ""}
         ${decision ? `<div class="decision-preview"><div class="subhead">运行时决策预览</div><div class="decision-grid"><div><label>请求</label><strong>${escapeHtml(decision.request.agentId)} · ${escapeHtml(decision.request.tool)}</strong><span>${escapeHtml(decision.request.destination)}</span></div><div><label>响应</label><strong>${decisionBadge(decision.response.decision)}</strong><span>${escapeHtml(decision.response.evidenceId)}</span></div></div><div class="chip-row">${decision.response.matchedRules.map(rule => `<span class="chip">${escapeHtml(rule)}</span>`).join("")}</div></div>` : ""}
       </section>
@@ -567,7 +735,7 @@ function renderPolicies() {
 function renderEvents() {
   const selected = events.find(event => event.id === state.selectedEventId) || events[0];
   return `
-    ${pageHead("Runtime evidence / replay", "事件重放", "重建一次 Agent 调用，查看策略为什么允许、脱敏或阻断。", `<button class="btn" data-action="export-report">导出证据</button><button class="btn primary" data-action="replay">重放事件</button>`)}
+    ${pageHead("Runtime evidence / replay", "事件重放", "重建一次 Agent 调用，查看策略为什么允许、脱敏或阻断。", `${reportActions("事件证据")}<button class="btn primary" data-action="replay">重放事件</button>`)}
     <div class="events-layout">
       <section class="event-list">
         <div class="list-panel-header"><strong>17 个事件</strong><span class="filter-pill">近 24h⌄</span></div>
@@ -612,7 +780,7 @@ function bindInteractions() {
     item.onclick = () => setState({ activeView: "events", selectedEventId: item.dataset.eventId });
   });
   document.querySelectorAll("[data-action]").forEach(button => {
-    button.onclick = () => handleAction(button.dataset.action).catch(error => {
+    button.onclick = () => handleAction(button.dataset.action, button.dataset.reportFormat || "markdown").catch(error => {
       showToast(error.message || "Request failed");
     });
   });
@@ -656,9 +824,8 @@ function handleGraphNode(nodeType) {
   showToast(labels[nodeType] || "图谱节点已聚焦");
 }
 
-async function handleAction(action) {
+async function handleAction(action, reportFormat = "markdown") {
   const messages = {
-    "export-report": "报告已生成，正在下载 Markdown",
     scan: "扫描已启动，发现 3 条需要复核的路径",
     "verify-path": "验证任务已加入队列",
     "create-policy": "已根据当前路径生成策略草案",
@@ -669,7 +836,9 @@ async function handleAction(action) {
     replay: "事件重放完成"
   };
   if (action === "export-report") {
-    await apiClient.exportReport(viewLabels[state.activeView] || "report");
+    const result = await apiClient.exportReport(viewLabels[state.activeView] || "report", reportFormat);
+    showToast(`已导出 ${result.filename}`);
+    return;
   }
   if (action === "scan") {
     const result = await apiClient.scan();
@@ -725,6 +894,14 @@ spec:
   if (action === "publish-policy") {
     const selected = policies.find(policy => policy.id === state.selectedPolicyId);
     if (selected) {
+      const validation = await apiClient.validatePolicy(selected, state.policyDraft);
+      state.validationResult = validation;
+      state.validationPolicyId = selected.id;
+      if (!validation.ok) {
+        render();
+        showToast("策略校验失败，发布已阻止");
+        return;
+      }
       await apiClient.publishPolicy(selected, state.policyDraft);
       state.validationResult = null;
       state.simulationSummary = "";
