@@ -8,6 +8,12 @@ const state = {
   environment: "production",
   searchQuery: "",
   policyDraft: "",
+  simulationSummary: "",
+  simulationPolicyId: "",
+  validationResult: null,
+  validationPolicyId: "",
+  decisionPreview: null,
+  decisionPolicyId: "",
   toast: null
 };
 
@@ -115,6 +121,33 @@ const events = [
   ] }
 ];
 
+const apiClient = {
+  mode: "offline mock",
+  async scan() {
+    return { discoveredAgents: 24, openPaths: risks.length, mcpServers: 61 };
+  },
+  async validatePolicy(policy, draft) {
+    return validatePolicyDraft(policy, draft);
+  },
+  async simulatePolicy(policy, draft) {
+    return simulatePolicyDraft(policy, draft);
+  },
+  async publishPolicy(policy, draft) {
+    const wasDraft = policy.status === "draft";
+    policy.status = "published";
+    policy.mode = "enforce";
+    policy.version += wasDraft ? 1 : 0;
+    policy.yaml = draft;
+    return policy;
+  },
+  async exportReport(kind) {
+    return downloadReport(kind);
+  },
+  async replayEvent(event) {
+    return { evidenceId: `${event.id}-replay`, steps: event.steps.length };
+  }
+};
+
 const viewLabels = {
   overview: "总览",
   agents: "Agent 资产",
@@ -158,6 +191,98 @@ function decisionBadge(decision) {
 
 function pageHead(eyebrow, title, description, actions = "") {
   return `<div class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${description}</p></div><div class="head-actions">${actions}</div></div>`;
+}
+
+function validatePolicyDraft(policy, draft) {
+  const missing = ["apiVersion:", "kind: Policy", "metadata:", "spec:"].filter(token => !draft.includes(token));
+  const controls = [
+    draft.includes("deny:") ? "阻断规则" : "",
+    draft.includes("transform:") ? "脱敏规则" : "",
+    draft.includes("approval:") || draft.includes("require_review:") ? "审批规则" : ""
+  ].filter(Boolean);
+  const warnings = [];
+  if (!draft.includes("destination:")) warnings.push("未声明数据接收方");
+  if (!draft.includes("agent:") && !draft.includes("source_path:")) warnings.push("未绑定 Agent 或风险路径");
+  return {
+    ok: missing.length === 0,
+    policyId: policy.id,
+    summary: missing.length ? `缺少 ${missing.join("、")}` : `校验通过，识别 ${controls.length || 1} 类控制`,
+    details: missing.length ? missing : controls.concat(warnings)
+  };
+}
+
+function simulatePolicyDraft(policy, draft) {
+  const blocked = (draft.match(/deny:/g) || []).length + (draft.match(/destination: public_model/g) || []).length;
+  const transformed = (draft.match(/transform:/g) || []).length + (draft.match(/action: mask|action: remove/g) || []).length;
+  const approvals = (draft.match(/approval:|require_review:/g) || []).length;
+  return {
+    policyId: policy.id,
+    summary: `${Math.max(1, blocked)} 个调用将被阻断，${transformed} 个字段将被脱敏，${approvals} 个动作需要审批`,
+    decision: {
+      request: {
+        agentId: policy.id.includes("release") ? "release-bot" : policy.id.includes("memory") ? "researcher" : "support-agent",
+        tool: policy.id.includes("release") ? "kubernetes.apply" : policy.id.includes("memory") ? "write_memory" : "public_model",
+        destination: draft.includes("public_model") ? "public_model" : "production"
+      },
+      response: {
+        decision: blocked > 0 ? "blocked" : approvals > 0 ? "approval" : transformed > 0 ? "redact" : "allow",
+        policyId: policy.id,
+        matchedRules: extractMatchedRules(draft),
+        evidenceId: `trace-${policy.id.replace(/[^a-z0-9]/gi, "-")}`
+      }
+    }
+  };
+}
+
+function extractMatchedRules(draft) {
+  const rules = [];
+  if (draft.includes("customer.phone")) rules.push("customer.phone.mask");
+  if (draft.includes("customer.address")) rules.push("customer.address.remove");
+  if (draft.includes("public_model")) rules.push("destination.public_model.deny");
+  if (draft.includes("kubernetes.apply")) rules.push("tool.kubernetes.apply.approval");
+  if (draft.includes("memory.write")) rules.push("memory.write.boundary");
+  return rules.length ? rules : ["policy.default.observe"];
+}
+
+function downloadReport(kind) {
+  const selectedRisk = risks.find(risk => risk.id === state.selectedRiskId) || risks[0];
+  const selectedPolicy = policies.find(policy => policy.id === state.selectedPolicyId) || policies[0];
+  const selectedEvent = events.find(event => event.id === state.selectedEventId) || events[0];
+  const markdown = `# Agent Runtime Shield ${kind}
+
+Generated: 2026-12-19
+Environment: ${state.environment}
+Adapter: ${apiClient.mode}
+
+## Risk Snapshot
+
+- Open risks: ${risks.length}
+- Selected risk: ${selectedRisk.title}
+- Severity: ${selectedRisk.severity}
+
+## Policy
+
+- Policy: ${selectedPolicy.name}
+- Version: v${selectedPolicy.version}
+- Mode: ${selectedPolicy.mode}
+- Status: ${selectedPolicy.status}
+
+## Runtime Evidence
+
+- Event: ${selectedEvent.title}
+- Agent: ${selectedEvent.agent}
+- Decision: ${selectedEvent.decision}
+- Labels: ${selectedEvent.labels}
+`;
+  const blob = new Blob([markdown], { type: "text/markdown" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `agent-runtime-shield-${kind.toLowerCase().replace(/\s+/g, "-")}.md`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(link.href);
+  return { filename: link.download };
 }
 
 function getSearchResults(query) {
@@ -241,6 +366,11 @@ function renderOverview() {
       <div class="stat-card"><div class="stat-top"><span>High risk paths</span><span class="stat-accent">live</span></div><div class="stat-value">03</div><div class="stat-foot"><span class="negative">2 严重</span> · 1 中等</div></div>
       <div class="stat-card"><div class="stat-top"><span>DLP events</span><span class="stat-accent">24h</span></div><div class="stat-value">17</div><div class="stat-foot"><span class="positive">14 已处理</span> · 3 待处理</div></div>
       <div class="stat-card"><div class="stat-top"><span>Policy coverage</span><span class="stat-accent">target 90%</span></div><div class="stat-value">82<span style="font-size:16px">%</span></div><div class="stat-foot"><span class="positive">+8%</span> since last week</div></div>
+    </div>
+    <div class="runtime-strip">
+      <div><span class="runtime-label">Data source</span><strong>${apiClient.mode}</strong></div>
+      <div><span class="runtime-label">API contract</span><strong>/api/v1 ready</strong></div>
+      <div><span class="runtime-label">Policy engine</span><strong>local validation</strong></div>
     </div>
     <div class="grid-2-1">
       <section class="panel attack-panel">
@@ -343,6 +473,9 @@ function renderPolicies() {
     state.policyDraft = selected.yaml;
     state.policyDraftPolicyId = selected.id;
   }
+  const validation = state.validationPolicyId === selected.id ? state.validationResult : null;
+  const decision = state.decisionPolicyId === selected.id ? state.decisionPreview : null;
+  const simulationSummary = state.simulationPolicyId === selected.id ? state.simulationSummary : "";
   return `
     ${pageHead("Guardrails / policy as code", "DLP 策略", "在发布前模拟策略，让每条阻断规则都能对应一个清晰的风险路径。", `<button class="btn" data-action="simulate">模拟执行</button><button class="btn primary" data-action="publish-policy">发布策略</button>`)}
     <div class="policy-layout">
@@ -354,8 +487,10 @@ function renderPolicies() {
       <section class="policy-editor">
         <div class="editor-head"><div><strong>${selected.name}</strong><div class="editor-status">${selected.mode} · v${selected.version}</div></div><div class="editor-actions"><button class="btn small" data-action="reset-policy">重置</button><button class="btn small" data-action="validate-policy">校验</button></div></div>
         <textarea class="code-editor" id="policy-editor" spellcheck="false" aria-label="策略编辑器">${escapeHtml(state.policyDraft)}</textarea>
-        <div class="editor-footer"><span>YAML · agent.security/v1</span><span id="editor-state">${state.simulationSummary ? "最近一次模拟已完成" : "未修改"}</span></div>
-        ${state.simulationSummary ? `<div class="simulation-note"><strong>模拟结果</strong><span>${state.simulationSummary}</span></div>` : ""}
+        <div class="editor-footer"><span>YAML · agent.security/v1</span><span id="editor-state">${simulationSummary ? "最近一次模拟已完成" : "未修改"}</span></div>
+        ${validation ? `<div class="validation-note ${validation.ok ? "ok" : "error"}"><strong>${validation.ok ? "校验通过" : "校验失败"}</strong><span>${escapeHtml(validation.summary)}</span></div>` : ""}
+        ${simulationSummary ? `<div class="simulation-note"><strong>模拟结果</strong><span>${escapeHtml(simulationSummary)}</span></div>` : ""}
+        ${decision ? `<div class="decision-preview"><div class="subhead">运行时决策预览</div><div class="decision-grid"><div><label>请求</label><strong>${escapeHtml(decision.request.agentId)} · ${escapeHtml(decision.request.tool)}</strong><span>${escapeHtml(decision.request.destination)}</span></div><div><label>响应</label><strong>${decisionBadge(decision.response.decision)}</strong><span>${escapeHtml(decision.response.evidenceId)}</span></div></div><div class="chip-row">${decision.response.matchedRules.map(rule => `<span class="chip">${escapeHtml(rule)}</span>`).join("")}</div></div>` : ""}
       </section>
     </div>`;
 }
@@ -450,21 +585,38 @@ function handleGraphNode(nodeType) {
   showToast(labels[nodeType] || "图谱节点已聚焦");
 }
 
-function handleAction(action) {
+async function handleAction(action) {
   const messages = {
-    "export-report": "报告已生成，正在准备下载",
+    "export-report": "报告已生成，正在下载 Markdown",
     scan: "扫描已启动，发现 3 条需要复核的路径",
     "verify-path": "验证任务已加入队列",
     "create-policy": "已根据当前路径生成策略草案",
-    simulate: "模拟完成，2 个调用会被阻断",
+    simulate: "模拟完成，已生成运行时决策预览",
     "publish-policy": "策略已发布到 production",
     "validate-policy": "策略校验通过",
     "reset-policy": "策略编辑器已恢复到上次发布版本",
     replay: "事件重放完成"
   };
+  if (action === "export-report") {
+    await apiClient.exportReport(viewLabels[state.activeView] || "report");
+  }
+  if (action === "scan") {
+    const result = await apiClient.scan();
+    showToast(`扫描完成，发现 ${result.openPaths} 条风险路径`);
+    return;
+  }
+  if (action === "replay") {
+    const selected = events.find(event => event.id === state.selectedEventId) || events[0];
+    const result = await apiClient.replayEvent(selected);
+    showToast(`事件重放完成，证据 ${result.evidenceId}`);
+    return;
+  }
   if (action === "reset-policy") {
     const selected = policies.find(policy => policy.id === state.selectedPolicyId) || policies[0];
     state.policyDraft = selected.yaml;
+    state.validationResult = null;
+    state.simulationSummary = "";
+    state.decisionPreview = null;
     render();
   }
   if (action === "create-policy") {
@@ -495,20 +647,36 @@ spec:
     - action: external_send`
       });
     }
-    setState({ activeView: "policies", selectedPolicyId: policyId, policyDraft: "", policyDraftPolicyId: policyId, simulationSummary: "" });
+    setState({ activeView: "policies", selectedPolicyId: policyId, policyDraft: "", policyDraftPolicyId: policyId, simulationSummary: "", simulationPolicyId: "", validationResult: null, decisionPreview: null });
     showToast(`已生成 ${policyId} 策略草案`);
     return;
   }
   if (action === "publish-policy") {
     const selected = policies.find(policy => policy.id === state.selectedPolicyId);
     if (selected) {
-      selected.status = "published";
-      selected.mode = "enforce";
+      await apiClient.publishPolicy(selected, state.policyDraft);
+      state.validationResult = null;
+      state.simulationSummary = "";
+      state.decisionPreview = null;
       render();
     }
   }
+  if (action === "validate-policy") {
+    const selected = policies.find(policy => policy.id === state.selectedPolicyId) || policies[0];
+    const result = await apiClient.validatePolicy(selected, state.policyDraft);
+    state.validationResult = result;
+    state.validationPolicyId = selected.id;
+    render();
+    showToast(result.ok ? "策略校验通过" : "策略校验失败，请补齐必填字段");
+    return;
+  }
   if (action === "simulate") {
-    state.simulationSummary = "2 个调用将被阻断，1 个字段将被脱敏，0 个跨租户访问";
+    const selected = policies.find(policy => policy.id === state.selectedPolicyId) || policies[0];
+    const result = await apiClient.simulatePolicy(selected, state.policyDraft);
+    state.simulationSummary = result.summary;
+    state.simulationPolicyId = selected.id;
+    state.decisionPreview = result.decision;
+    state.decisionPolicyId = selected.id;
     render();
   }
   showToast(messages[action] || "操作已完成");

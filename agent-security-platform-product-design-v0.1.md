@@ -4,7 +4,7 @@
 
 ### 产品名称
 
-Agent 安全控制平台
+Agent Runtime Shield
 
 ### 一句话定位
 
