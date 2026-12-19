@@ -28,3 +28,5 @@ To point the action adapter at a backend that implements the documented `/api/v1
 This version does not enforce real runtime policy decisions. Inventory and dashboard data remain mock data; configured API requests currently cover reading the overview for the scan action, policy validation and publishing, and event replay.
 
 Reports include the selected risk, policy metadata, validation diagnostics, decision preview, and runtime evidence. SARIF output is shaped for scanner and audit pipeline ingestion.
+
+The current view and selected entities persist in the URL hash and browser local storage, so a refresh or shared hash link returns to the same console context. Policy draft text remains in the current page session.

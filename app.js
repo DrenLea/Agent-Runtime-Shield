@@ -235,7 +235,56 @@ function escapeHtml(value) {
 
 function setState(patch) {
   Object.assign(state, patch);
+  persistNavigationState();
   render();
+}
+
+const navigationStorageKey = "agent-runtime-shield.navigation.v1";
+const navigationKeys = ["activeView", "selectedAgentId", "selectedRiskId", "selectedPathId", "selectedPolicyId", "selectedEventId", "environment"];
+
+function navigationSnapshot() {
+  return navigationKeys.reduce((snapshot, key) => {
+    snapshot[key] = state[key];
+    return snapshot;
+  }, {});
+}
+
+function persistNavigationState() {
+  const snapshot = navigationSnapshot();
+  try {
+    window.localStorage.setItem(navigationStorageKey, JSON.stringify(snapshot));
+  } catch {
+    // Private browsing and blocked storage should not interrupt navigation.
+  }
+  const params = new URLSearchParams(snapshot);
+  const nextHash = params.toString();
+  if (window.location.hash.slice(1) !== nextHash) {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ""}`);
+  }
+}
+
+function readNavigationState() {
+  let saved = {};
+  try {
+    saved = JSON.parse(window.localStorage.getItem(navigationStorageKey) || "{}");
+  } catch {
+    saved = {};
+  }
+  const source = window.location.hash.length > 1
+    ? Object.fromEntries(new URLSearchParams(window.location.hash.slice(1)))
+    : saved;
+  return navigationKeys.reduce((patch, key) => {
+    if (typeof source[key] === "string" && source[key]) patch[key] = source[key];
+    return patch;
+  }, {});
+}
+
+function restoreNavigationState() {
+  const patch = readNavigationState();
+  if (Object.keys(patch).length) {
+    Object.assign(state, patch);
+    persistNavigationState();
+  }
 }
 
 function showToast(message) {
@@ -937,4 +986,12 @@ document.addEventListener("keydown", event => {
   }
 });
 
+window.addEventListener("hashchange", () => {
+  const patch = readNavigationState();
+  if (!Object.keys(patch).length) return;
+  Object.assign(state, patch);
+  render();
+});
+
+restoreNavigationState();
 render();
